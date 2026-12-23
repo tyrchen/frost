@@ -1,0 +1,1381 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>frost — Transparent Local-Hot + Google Drive Cold-Tier Storage for macOS</title>
+    <meta
+      name="description"
+      content="Pure-Rust macOS cold-storage tiering CLI and launchd daemon. Keep hot files and Git on APFS, automatically freeze cold large files to Google Drive via rclone nfsmount with zero kexts, 5-step atomic swaps, and first-class --json for AI agents."
+    />
+    <script>
+      try {
+        const p = new URLSearchParams(location.search);
+        if (
+          p.get("theme") === "dark" ||
+          (!p.get("theme") && localStorage.getItem("frost_pages_theme") === "dark")
+        ) {
+          document.documentElement.classList.add("dark");
+        }
+        const savedLang = p.get("lang") || localStorage.getItem("frost_pages_lang");
+        if (savedLang === "zh" || savedLang === "zh-CN") {
+          document.documentElement.lang = "zh-CN";
+        }
+      } catch {}
+    </script>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --bg-alt: #f5f5f7;
+        --card: #ffffff;
+        --card-soft: #f5f5f7;
+        --border: rgba(0, 0, 0, 0.08);
+        --border-strong: rgba(0, 0, 0, 0.14);
+        --ink: #1d1d1f;
+        --ink-2: #6e6e73;
+        --ink-3: #86868b;
+        --accent: #0071e3;
+        --accent-hover: #005bb5;
+        --accent-soft: rgba(0, 113, 227, 0.11);
+        --ice: #0ea5e9;
+        --ice-soft: rgba(14, 165, 233, 0.12);
+        --green: #1b7a4e;
+        --green-soft: rgba(27, 122, 78, 0.11);
+        --amber: #b36b00;
+        --amber-soft: rgba(179, 107, 0, 0.12);
+        --purple: #6e45b0;
+        --purple-soft: rgba(110, 69, 176, 0.11);
+        --btn-primary-bg: #1d1d1f;
+        --btn-primary-ink: #ffffff;
+        --btn-primary-hover: #333336;
+        --code-bg: #111113;
+        --code-head: #18181b;
+        --code-ink: #f5f5f7;
+        --code-border: rgba(255, 255, 255, 0.09);
+        --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.03), 0 12px 32px rgba(0, 0, 0, 0.04);
+        --shadow-float: 0 24px 60px -20px rgba(0, 0, 0, 0.22), 0 4px 16px rgba(0, 0, 0, 0.06);
+        --nav-bg: rgba(255, 255, 255, 0.78);
+        --radius-xl: 28px;
+        --radius-lg: 22px;
+        --radius-md: 16px;
+      }
+
+      html.dark {
+        --bg: #000000;
+        --bg-alt: #0b0b0d;
+        --card: #141416;
+        --card-soft: #1c1c1f;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --ink: #f5f5f7;
+        --ink-2: #a1a1a6;
+        --ink-3: #86868b;
+        --accent: #4da3ff;
+        --accent-hover: #74b8ff;
+        --accent-soft: rgba(77, 163, 255, 0.16);
+        --ice: #38bdf8;
+        --ice-soft: rgba(56, 189, 248, 0.16);
+        --green: #46d18d;
+        --green-soft: rgba(70, 209, 141, 0.15);
+        --amber: #f0b24f;
+        --amber-soft: rgba(240, 178, 79, 0.16);
+        --purple: #b896f2;
+        --purple-soft: rgba(184, 150, 242, 0.16);
+        --btn-primary-bg: #f5f5f7;
+        --btn-primary-ink: #000000;
+        --btn-primary-hover: #ffffff;
+        --code-bg: #0f0f11;
+        --code-head: #17171a;
+        --code-ink: #f5f5f7;
+        --code-border: rgba(255, 255, 255, 0.1);
+        --shadow-card: 0 2px 16px rgba(0, 0, 0, 0.35);
+        --shadow-float: 0 28px 70px -20px rgba(0, 0, 0, 0.8);
+        --nav-bg: rgba(0, 0, 0, 0.78);
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; overflow-x: clip; }
+      body {
+        margin: 0;
+        overflow-x: clip;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+        font-size: 16px;
+        line-height: 1.65;
+        letter-spacing: -0.011em;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
+      html[lang="zh-CN"] body { line-height: 1.75; letter-spacing: 0; }
+
+      .mono { font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      code {
+        font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.86em;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+      }
+      pre code { padding: 0; background: transparent; border: none; font-size: inherit; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+
+      .wrap {
+        width: 100%;
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 0 clamp(24px, 5vw, 56px);
+      }
+
+      /* Navbar */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        backdrop-filter: saturate(180%) blur(20px);
+        -webkit-backdrop-filter: saturate(180%) blur(20px);
+        background: var(--nav-bg);
+        border-bottom: 1px solid var(--border);
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 54px;
+        gap: 20px;
+      }
+      .brand-group { display: inline-flex; align-items: center; gap: 10px; }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        color: var(--ink);
+        font-weight: 650;
+        font-size: 17px;
+        letter-spacing: -0.025em;
+      }
+      .brand:hover { text-decoration: none; }
+      .ver-chip {
+        font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 9px;
+        border-radius: 980px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        color: var(--ink-2);
+      }
+      .nav-links { display: flex; align-items: center; gap: 26px; font-size: 13px; }
+      .nav-links a { color: var(--ink-2); font-weight: 450; transition: color 0.15s; }
+      .nav-links a:hover { color: var(--ink); text-decoration: none; }
+      .nav-actions { display: flex; align-items: center; gap: 8px; }
+      .pill-btn {
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--ink-2);
+        border-radius: 980px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: color 0.15s, border-color 0.15s, background 0.15s;
+      }
+      .pill-btn:hover { color: var(--ink); border-color: var(--border-strong); background: var(--card-soft); }
+
+      /* Hero */
+      .hero-stage {
+        background: var(--bg);
+        padding: clamp(72px, 9.5vw, 124px) 0 clamp(64px, 8vw, 108px);
+        text-align: center;
+        position: relative;
+        overflow: hidden;
+      }
+      .hero-stage::before {
+        content: "";
+        position: absolute;
+        inset: -20% 0 auto 0;
+        height: 520px;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 52% 48% at 50% 10%, color-mix(in srgb, var(--ice) 12%, transparent), transparent 72%),
+          radial-gradient(ellipse 38% 36% at 76% 20%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 70%);
+      }
+      .hero-inner { position: relative; max-width: 860px; margin: 0 auto; }
+      .hero-kicker {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        color: var(--accent);
+        margin-bottom: 22px;
+      }
+      .kicker-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--ice);
+      }
+      .hero-stage h1 {
+        margin: 0 auto 24px;
+        font-size: clamp(2.7rem, 5.8vw, 4.7rem);
+        line-height: 1.06;
+        font-weight: 700;
+        letter-spacing: -0.04em;
+        text-wrap: balance;
+      }
+      html[lang="zh-CN"] .hero-stage h1 {
+        font-size: clamp(2.35rem, 5vw, 4.1rem);
+        line-height: 1.15;
+        letter-spacing: -0.025em;
+      }
+      .hero-accent {
+        background: linear-gradient(125deg, #0071e3 0%, #0ea5e9 55%, #4f46e5 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      html.dark .hero-accent {
+        background: linear-gradient(125deg, #60a5fa 0%, #38bdf8 55%, #818cf8 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .hero-lead {
+        margin: 0 auto 34px;
+        max-width: 650px;
+        font-size: clamp(17px, 1.65vw, 20px);
+        line-height: 1.58;
+        color: var(--ink-2);
+        text-wrap: balance;
+      }
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        margin-bottom: 28px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border-radius: 980px;
+        padding: 12px 22px;
+        font-size: 14.5px;
+        font-weight: 550;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: transform 0.15s, background 0.15s, border-color 0.15s;
+      }
+      .btn:hover { text-decoration: none; transform: translateY(-1px); }
+      .btn-primary {
+        background: var(--btn-primary-bg);
+        color: var(--btn-primary-ink);
+      }
+      .btn-primary:hover { background: var(--btn-primary-hover); }
+      .btn-secondary {
+        background: var(--card-soft);
+        color: var(--ink);
+        border-color: var(--border);
+      }
+      .btn-secondary:hover { border-color: var(--border-strong); }
+
+      .install-bar {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        max-width: 100%;
+        padding: 10px 14px 10px 18px;
+        border-radius: 14px;
+        background: var(--code-bg);
+        color: var(--code-ink);
+        border: 1px solid var(--code-border);
+        box-shadow: var(--shadow-float);
+        font-size: 13.5px;
+      }
+      .install-bar code {
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: var(--code-ink);
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+      .copy-btn {
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f5f5f7;
+        border-radius: 8px;
+        padding: 5px 10px;
+        font-size: 12px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .copy-btn:hover { background: rgba(255, 255, 255, 0.16); }
+
+      .hero-metrics {
+        margin: 48px auto 0;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 14px;
+        max-width: 920px;
+      }
+      .metric-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        padding: 20px 18px;
+        text-align: left;
+        box-shadow: var(--shadow-card);
+      }
+      .metric-val {
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.15;
+        margin-bottom: 6px;
+      }
+      .metric-label { font-size: 13px; color: var(--ink-2); }
+
+      /* Sections */
+      section.chapter {
+        padding: clamp(64px, 8vw, 108px) 0;
+        border-top: 1px solid var(--border);
+      }
+      section.alt { background: var(--bg-alt); }
+      .section-head {
+        max-width: 720px;
+        margin-bottom: 42px;
+      }
+      .eyebrow {
+        font-size: 12.5px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        margin-bottom: 10px;
+      }
+      .section-head h2 {
+        margin: 0 0 14px;
+        font-size: clamp(1.9rem, 3.6vw, 2.85rem);
+        line-height: 1.12;
+        letter-spacing: -0.03em;
+      }
+      .section-head p {
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 17px;
+      }
+
+      /* Architecture Diagram Card */
+      .arch-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-xl);
+        padding: clamp(20px, 3vw, 36px);
+        box-shadow: var(--shadow-card);
+      }
+      .arch-svg { width: 100%; height: auto; display: block; }
+
+      /* Interactive Lab */
+      .lab-grid {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 20px;
+        align-items: start;
+      }
+      .panel {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 24px;
+        box-shadow: var(--shadow-card);
+      }
+      .disk-meter {
+        margin-bottom: 18px;
+      }
+      .disk-meter-top {
+        display: flex;
+        justify-content: space-between;
+        font-size: 13px;
+        margin-bottom: 8px;
+        color: var(--ink-2);
+      }
+      .disk-track {
+        height: 12px;
+        border-radius: 999px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        overflow: hidden;
+        display: flex;
+      }
+      .disk-fill-hot {
+        background: linear-gradient(90deg, var(--accent), var(--ice));
+        transition: width 0.35s ease;
+      }
+      .disk-fill-base {
+        background: var(--ink-3);
+        opacity: 0.35;
+      }
+      .file-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+      .file-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        font-size: 13px;
+      }
+      .file-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+      .file-path {
+        font-family: "SF Mono", ui-monospace, monospace;
+        font-size: 12.5px;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .file-sub { font-size: 12px; color: var(--ink-2); }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 980px;
+        font-size: 11.5px;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .badge-hot { background: var(--amber-soft); color: var(--amber); }
+      .badge-frozen { background: var(--ice-soft); color: var(--ice); }
+      .badge-git { background: var(--green-soft); color: var(--green); }
+      .badge-pin { background: var(--purple-soft); color: var(--purple); }
+
+      .lab-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .lab-btn {
+        border: 1px solid var(--border-strong);
+        background: var(--card);
+        color: var(--ink);
+        border-radius: 10px;
+        padding: 8px 14px;
+        font-size: 13px;
+        font-weight: 550;
+        cursor: pointer;
+        transition: background 0.15s, border-color 0.15s;
+      }
+      .lab-btn:hover { background: var(--card-soft); }
+      .lab-btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .lab-btn.primary:hover { background: var(--accent-hover); }
+
+      .steps-row {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .step-pill {
+        padding: 9px 8px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--card-soft);
+        font-size: 11.5px;
+        text-align: center;
+        color: var(--ink-2);
+        transition: all 0.25s;
+      }
+      .step-pill.active {
+        border-color: var(--ice);
+        background: var(--ice-soft);
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      .term {
+        border-radius: var(--radius-md);
+        background: var(--code-bg);
+        border: 1px solid var(--code-border);
+        overflow: hidden;
+        color: var(--code-ink);
+      }
+      .term-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: var(--code-head);
+        border-bottom: 1px solid var(--code-border);
+        font-size: 12px;
+        color: #a1a1a6;
+      }
+      .dots { display: inline-flex; gap: 6px; }
+      .dots span { width: 10px; height: 10px; border-radius: 50%; background: rgba(255, 255, 255, 0.2); }
+      .term pre {
+        margin: 0;
+        padding: 16px;
+        font-family: "SF Mono", ui-monospace, monospace;
+        font-size: 12.5px;
+        line-height: 1.58;
+        overflow-x: auto;
+        white-space: pre;
+      }
+
+      /* Bento Grid */
+      .bento {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 18px;
+      }
+      .bento-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 26px;
+        box-shadow: var(--shadow-card);
+      }
+      .bento-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 11px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-weight: 700;
+        font-size: 15px;
+        margin-bottom: 14px;
+      }
+      .bento-card h3 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+      .bento-card p {
+        margin: 0;
+        font-size: 14.5px;
+        color: var(--ink-2);
+      }
+
+      /* Tabs + Code */
+      .tabs {
+        display: inline-flex;
+        gap: 6px;
+        padding: 4px;
+        border-radius: 12px;
+        background: var(--card-soft);
+        border: 1px solid var(--border);
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+      }
+      .tab-btn {
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        padding: 7px 14px;
+        border-radius: 9px;
+        font-size: 13px;
+        font-weight: 550;
+        cursor: pointer;
+      }
+      .tab-btn.active {
+        background: var(--card);
+        color: var(--ink);
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+      }
+      .tab-panel { display: none; }
+      .tab-panel.active { display: block; }
+
+      /* Command Table */
+      .table-wrap {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        overflow-x: auto;
+        box-shadow: var(--shadow-card);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      th, td {
+        padding: 13px 18px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+      th {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--ink-2);
+        background: var(--card-soft);
+      }
+      tr:last-child td { border-bottom: none; }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 40px 0 56px;
+        color: var(--ink-2);
+        font-size: 13.5px;
+      }
+      .foot-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+      .foot-links { display: flex; flex-wrap: wrap; gap: 20px; }
+      .foot-links a { color: var(--ink-2); }
+      .foot-links a:hover { color: var(--ink); }
+
+      @media (max-width: 960px) {
+        .hero-metrics { grid-template-columns: repeat(2, 1fr); }
+        .lab-grid { grid-template-columns: 1fr; }
+        .bento { grid-template-columns: repeat(2, 1fr); }
+        .nav-links { display: none; }
+      }
+      @media (max-width: 600px) {
+        .bento { grid-template-columns: 1fr; }
+        .steps-row { grid-template-columns: repeat(2, 1fr); }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <div class="brand-group">
+          <a class="brand" href="#">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+              <circle cx="12" cy="12" r="3" fill="var(--ice)" />
+            </svg>
+            <span>frost</span>
+          </a>
+          <a class="ver-chip" href="https://github.com/tyrchen/frost">v0.1.0</a>
+        </div>
+        <nav class="nav-links">
+          <a href="#architecture" data-i18n="nav_arch">Architecture</a>
+          <a href="#lab" data-i18n="nav_lab">Interactive Lab</a>
+          <a href="#guarantees" data-i18n="nav_safe">Safety</a>
+          <a href="#commands" data-i18n="nav_cli">CLI &amp; Config</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="pill-btn" id="langToggle" type="button">中文</button>
+          <button class="pill-btn" id="themeToggle" type="button" data-i18n="theme_btn">Theme</button>
+          <a class="pill-btn" href="https://github.com/tyrchen/frost">GitHub</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- HERO -->
+      <section class="hero-stage">
+        <div class="wrap hero-inner">
+          <div class="hero-kicker">
+            <span class="kicker-dot"></span>
+            <span data-i18n="hero_kicker">Pure Rust · macOS Zero-Kext Tiered Storage · Human &amp; AI Agent CLI</span>
+          </div>
+          <h1>
+            <span data-i18n="hero_h1_a">Keep your SSD hot.</span><br />
+            <span class="hero-accent" data-i18n="hero_h1_b">Freeze cold files to Google Drive.</span>
+          </h1>
+          <p class="hero-lead" data-i18n="hero_lead">
+            Frost keeps active code, Git repos, and live models on fast local APFS while automatically freezing aged videos, build artifacts, and archives to multi-TB Google Drive — leaving transparent symlinks in place so every app and script stays oblivious.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#commands" data-i18n="cta_start">Get Started</a>
+            <a class="btn btn-secondary" href="https://github.com/tyrchen/frost" data-i18n="cta_gh">View on GitHub</a>
+            <a class="btn btn-secondary" href="#lab" data-i18n="cta_lab">Try the Simulator</a>
+          </div>
+          <div class="install-bar">
+            <code id="installCmd">curl -fsSL https://tyrchen.github.io/frost/install.sh | sh</code>
+            <button class="copy-btn" type="button" data-copy="installCmd" data-i18n="copy">Copy</button>
+          </div>
+
+          <div class="hero-metrics">
+            <div class="metric-card">
+              <div class="metric-val">0 kext</div>
+              <div class="metric-label" data-i18n="m1">Native macOS NFS via rclone nfsmount — SIP stays intact</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">20 GiB</div>
+              <div class="metric-label" data-i18n="m2">Hard-capped VFS local cache — never silently fills SSD</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">5-Step</div>
+              <div class="metric-label" data-i18n="m3">Crash-safe MD5 verified atomic swap with OS flock</div>
+            </div>
+            <div class="metric-card">
+              <div class="metric-val">--json</div>
+              <div class="metric-label" data-i18n="m4">First-class machine output across every subcommand</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ARCHITECTURE -->
+      <section class="chapter alt" id="architecture">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow" data-i18n="arch_eye">Architecture</div>
+            <h2 data-i18n="arch_title">Rust control plane meets battle-tested rclone data plane.</h2>
+            <p data-i18n="arch_desc">
+              Instead of reimplementing Google Drive resumable uploads or kernel filesystems, Frost delegates transport and zero-kext NFS mounting to rclone while owning policy scanning, Git protection, atomic swaps, quota guards, and launchd automation.
+            </p>
+          </div>
+
+          <div class="arch-card">
+            <svg class="arch-svg" viewBox="0 0 1060 360" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Frost tiered storage architecture">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-3)" />
+                </marker>
+              </defs>
+              <!-- Local Hot APFS -->
+              <rect x="20" y="34" width="270" height="290" rx="20" fill="var(--card-soft)" stroke="var(--border-strong)" stroke-width="1.5" />
+              <text x="42" y="68" fill="var(--ink)" font-size="16" font-weight="700">Local APFS (Hot Tier)</text>
+              <text x="42" y="90" fill="var(--ink-2)" font-size="12.5">Fast NVMe · Always intact</text>
+
+              <rect x="42" y="112" width="226" height="52" rx="12" fill="var(--card)" stroke="var(--green)" stroke-opacity="0.45" />
+              <text x="56" y="135" fill="var(--ink)" font-size="13" font-weight="600">.git / source / publish/*.json</text>
+              <text x="56" y="153" fill="var(--green)" font-size="11.5">Protected by GitGuard</text>
+
+              <rect x="42" y="178" width="226" height="52" rx="12" fill="var(--card)" stroke="var(--purple)" stroke-opacity="0.45" />
+              <text x="56" y="201" fill="var(--ink)" font-size="13" font-weight="600">Hot models &amp; pinned dirs</text>
+              <text x="56" y="219" fill="var(--purple)" font-size="11.5">Full-speed local mmap</text>
+
+              <rect x="42" y="244" width="226" height="56" rx="12" fill="var(--ice-soft)" stroke="var(--ice)" stroke-opacity="0.6" />
+              <text x="56" y="267" fill="var(--ink)" font-size="13" font-weight="600">out/film-uhd.mp4 (symlink)</text>
+              <text x="56" y="286" fill="var(--ice)" font-size="11.5">-> ~/GDrive/projects/.../film-uhd.mp4</text>
+
+              <!-- Frost Control Plane -->
+              <rect x="370" y="34" width="320" height="290" rx="20" fill="var(--card)" stroke="var(--accent)" stroke-width="1.6" />
+              <text x="394" y="68" fill="var(--accent)" font-size="16" font-weight="700">frost Control Plane (Rust)</text>
+              <text x="394" y="90" fill="var(--ink-2)" font-size="12.5">Human CLI · Agent --json · launchd 6h sweep</text>
+
+              <rect x="394" y="112" width="272" height="44" rx="10" fill="var(--card-soft)" stroke="var(--border)" />
+              <text x="410" y="139" fill="var(--ink)" font-size="12.5" font-weight="550">Rule Scanner + GitGuard + lsof Check</text>
+
+              <rect x="394" y="168" width="272" height="44" rx="10" fill="var(--card-soft)" stroke="var(--border)" />
+              <text x="410" y="195" fill="var(--ink)" font-size="12.5" font-weight="550">5-Step Atomic Freeze / Thaw Engine</text>
+
+              <rect x="394" y="224" width="272" height="44" rx="10" fill="var(--card-soft)" stroke="var(--border)" />
+              <text x="410" y="251" fill="var(--ink)" font-size="12.5" font-weight="550">OS flock · Ledger · 650 GiB/d Quota Cap</text>
+
+              <text x="394" y="298" fill="var(--ink-3)" font-size="11.5" font-family="SF Mono, monospace">~/.frost/{ledger.json, history.jsonl, frost.lock}</text>
+
+              <!-- Cold Cloud Tier -->
+              <rect x="770" y="34" width="270" height="290" rx="20" fill="var(--card-soft)" stroke="var(--border-strong)" stroke-width="1.5" />
+              <text x="792" y="68" fill="var(--ink)" font-size="16" font-weight="700">Google Drive (Cold Tier)</text>
+              <text x="792" y="90" fill="var(--ink-2)" font-size="12.5">Multi-TB · Optional rclone crypt</text>
+
+              <rect x="792" y="114" width="226" height="62" rx="12" fill="var(--card)" stroke="var(--border)" />
+              <text x="806" y="138" fill="var(--ink)" font-size="13" font-weight="600">Direct Upload / Restore</text>
+              <text x="806" y="158" fill="var(--ink-2)" font-size="11.5">rclone copyto (128M chunks + MD5)</text>
+
+              <rect x="792" y="194" width="226" height="106" rx="12" fill="var(--card)" stroke="var(--ice)" stroke-opacity="0.5" />
+              <text x="806" y="218" fill="var(--ink)" font-size="13" font-weight="600">~/GDrive (rclone nfsmount)</text>
+              <text x="806" y="238" fill="var(--ink-2)" font-size="11.5">VFS cache hard cap: 20 GiB</text>
+              <text x="806" y="256" fill="var(--ink-2)" font-size="11.5">Range-request streaming reads</text>
+              <text x="806" y="274" fill="var(--ice)" font-size="11.5">rclone rc vfs/refresh on freeze</text>
+
+              <!-- Connectors -->
+              <line x1="290" y1="140" x2="366" y2="140" stroke="var(--ink-3)" stroke-width="1.6" marker-end="url(#arrow)" />
+              <line x1="370" y1="272" x2="294" y2="272" stroke="var(--ice)" stroke-width="1.6" marker-end="url(#arrow)" />
+              <line x1="690" y1="145" x2="766" y2="145" stroke="var(--ink-3)" stroke-width="1.6" marker-end="url(#arrow)" />
+              <line x1="690" y1="246" x2="766" y2="246" stroke="var(--ice)" stroke-width="1.6" marker-end="url(#arrow)" />
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE LAB -->
+      <section class="chapter" id="lab">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow" data-i18n="lab_eye">Interactive Lab</div>
+            <h2 data-i18n="lab_title">See how Frost reclaims SSD space without breaking Git.</h2>
+            <p data-i18n="lab_desc">
+              Run a simulated policy sweep, thaw an episode back to local NVMe for editing, or switch to Agent JSON output to see the exact state transitions.
+            </p>
+          </div>
+
+          <div class="lab-grid">
+            <div class="panel">
+              <div class="disk-meter">
+                <div class="disk-meter-top">
+                  <span data-i18n="disk_label">Local APFS Usage (1 TB SSD)</span>
+                  <strong class="mono" id="diskSummary">878 GiB / 926 GiB (48 GiB free)</strong>
+                </div>
+                <div class="disk-track">
+                  <div class="disk-fill-base" style="width: 72%"></div>
+                  <div class="disk-fill-hot" id="diskHotBar" style="width: 23%"></div>
+                </div>
+              </div>
+
+              <div class="file-list" id="fileList"></div>
+
+              <div class="lab-controls">
+                <button class="lab-btn primary" id="btnSweep" type="button">frost sweep --apply</button>
+                <button class="lab-btn" id="btnThaw" type="button">frost thaw ep-01/out</button>
+                <button class="lab-btn" id="btnJson" type="button">frost status --json</button>
+                <button class="lab-btn" id="btnReset" type="button" data-i18n="reset">Reset</button>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="steps-row" id="stateSteps">
+                <div class="step-pill" data-step="0">1. Preflight</div>
+                <div class="step-pill" data-step="1">2. Copyto</div>
+                <div class="step-pill" data-step="2">3. MD5 Check</div>
+                <div class="step-pill" data-step="3">4. VFS Refresh</div>
+                <div class="step-pill" data-step="4">5. Atomic Swap</div>
+              </div>
+              <div class="term">
+                <div class="term-head">
+                  <div class="dots"><span></span><span></span><span></span></div>
+                  <span class="mono" id="termTitle">frost plan</span>
+                </div>
+                <pre id="termOut"></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SAFETY GUARANTEES -->
+      <section class="chapter alt" id="guarantees">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow" data-i18n="safe_eye">Safety Guarantees</div>
+            <h2 data-i18n="safe_title">Engineered so interrupting anything never loses a byte.</h2>
+            <p data-i18n="safe_desc">
+              Every edge case learned from freezing over a thousand multi-hundred-MB files on macOS is built straight into the core state machine.
+            </p>
+          </div>
+
+          <div class="bento">
+            <div class="bento-card">
+              <div class="bento-icon">01</div>
+              <h3 data-i18n="b1_t">Git Safety Barrier</h3>
+              <p data-i18n="b1_d">Caches <code>git ls-files -z</code> per repository and refuses to touch <code>.git</code>, tracked files, or ancestor directories holding tracked metadata like <code>publish/*.copy.json</code>.</p>
+            </div>
+            <div class="bento-card">
+              <div class="bento-icon">02</div>
+              <h3 data-i18n="b2_t">Atomic Symlink Swap</h3>
+              <p data-i18n="b2_d">Uploads directly via <code>rclone copyto</code>, checks remote size + MD5, waits for mount visibility, then replaces the local file in a single POSIX <code>rename</code> syscall.</p>
+            </div>
+            <div class="bento-card">
+              <div class="bento-icon">03</div>
+              <h3 data-i18n="b3_t">Single-Instance OS Lock</h3>
+              <p data-i18n="b3_d">Advisory <code>flock</code> at <code>~/.frost/frost.lock</code> ensures scheduled <code>launchd</code> sweeps and manual CLI commands never race or corrupt remote objects.</p>
+            </div>
+            <div class="bento-card">
+              <div class="bento-icon">04</div>
+              <h3 data-i18n="b4_t">Idempotent Resume</h3>
+              <p data-i18n="b4_d">Before uploading, Frost checks remote size and MD5. If a prior run already uploaded the exact file, re-uploading is skipped with zero wasted bandwidth.</p>
+            </div>
+            <div class="bento-card">
+              <div class="bento-icon">05</div>
+              <h3 data-i18n="b5_t">650 GiB/Day Quota Guard</h3>
+              <p data-i18n="b5_d">Tracks daily UTC upload bytes in <code>ledger.json</code> and pauses cleanly before Google Drive's 750 GiB/day hard cap, resuming automatically the next UTC day.</p>
+            </div>
+            <div class="bento-card">
+              <div class="bento-icon">06</div>
+              <h3 data-i18n="b6_t">Thaw + Auto-Pin</h3>
+              <p data-i18n="b6_d"><code>frost thaw</code> pulls files straight back at full link speed and pins them for 7 days by default so background sweeps never re-freeze work in progress.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CLI & CONFIG -->
+      <section class="chapter" id="commands">
+        <div class="wrap">
+          <div class="section-head">
+            <div class="eyebrow" data-i18n="cli_eye">CLI &amp; Configuration</div>
+            <h2 data-i18n="cli_title">One binary. Zero friction for humans and agents.</h2>
+            <p data-i18n="cli_desc">
+              Configure your rules once in YAML, install the macOS LaunchAgents, and let Frost keep your disk healthy automatically.
+            </p>
+          </div>
+
+          <div class="tabs" role="tablist">
+            <button class="tab-btn active" data-tab="t-quick" type="button" data-i18n="tab_quick">Quick Start</button>
+            <button class="tab-btn" data-tab="t-agent" type="button">Agent --json</button>
+            <button class="tab-btn" data-tab="t-yaml" type="button">config.yaml</button>
+          </div>
+
+          <div class="tab-panel active" id="t-quick">
+            <div class="term">
+              <div class="term-head">
+                <div class="dots"><span></span><span></span><span></span></div>
+                <span class="mono">setup.sh</span>
+              </div>
+              <pre><code># 1. Install rclone &amp; connect Google Drive (use your own OAuth client_id for full speed)
+brew install rclone
+rclone config create gdrive drive scope drive
+
+# 2. Install frost &amp; initialize ~/.config/frost/config.yaml
+curl -fsSL https://tyrchen.github.io/frost/install.sh | sh
+frost config init
+
+# 3. Install KeepAlive mount + 6-hour automatic sweep via launchd
+frost service install
+frost doctor
+
+# 4. Preview &amp; run your first sweep
+frost plan
+frost sweep --apply --notify</code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="t-agent">
+            <div class="term">
+              <div class="term-head">
+                <div class="dots"><span></span><span></span><span></span></div>
+                <span class="mono">frost status --json</span>
+              </div>
+              <pre><code>{
+  "disk": {
+    "mount_path": "/System/Volumes/Data",
+    "total_bytes": 994662584320,
+    "available_bytes": 191662948352,
+    "used_percent": 80.7
+  },
+  "disk_pressure": "ok",
+  "mounts": [
+    {
+      "name": "gdrive",
+      "remote": "gdrive:MacColdStore",
+      "mount_point": "/Users/you/GDrive",
+      "mounted": true,
+      "rc_healthy": true,
+      "cache_dir_bytes": 2040109465,
+      "cache_max_bytes": 21474836480
+    }
+  ],
+  "frozen_entries": 1244,
+  "frozen_total_bytes": 115309084672,
+  "active_pins": 2,
+  "uploaded_today_bytes": 1105954078,
+  "daily_upload_cap_bytes": 697932185600
+}</code></pre>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="t-yaml">
+            <div class="term">
+              <div class="term-head">
+                <div class="dots"><span></span><span></span><span></span></div>
+                <span class="mono">~/.config/frost/config.yaml</span>
+              </div>
+              <pre><code>state_dir: ~/.frost
+mounts:
+  gdrive:
+    remote: gdrive:MacColdStore
+    mount_point: ~/GDrive
+    vfs_cache_max_size: 20GiB
+    vfs_cache_max_age: 72h
+    rc_addr: 127.0.0.1:5572
+    encrypted: false
+limits:
+  daily_upload_cap: 650GiB
+  min_free_disk_warn: 100GiB
+  min_free_disk_urgent: 50GiB
+  default_thaw_pin: 7d
+  mount_visibility_timeout_secs: 45
+rules:
+  - name: video-exports
+    roots: ["~/projects/*/videos/*/out"]
+    target: gdrive
+    mode: symlink-files
+    min_size: 20MiB
+    min_age: 7d
+    respect_git: true
+    exclude: ["publish/**", "**/*.copy.json"]
+    auto: true
+sweep_interval_secs: 21600</code></pre>
+            </div>
+          </div>
+
+          <div class="table-wrap" style="margin-top: 28px">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_cmd">Command</th>
+                  <th data-i18n="th_desc">Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>frost status [--json]</code></td><td data-i18n="c_status">Disk pressure, mount health, VFS cache size, daily quota, and frozen totals</td></tr>
+                <tr><td><code>frost doctor [--json]</code></td><td data-i18n="c_doctor">Diagnose config, rclone, OAuth client_id, mounts, disk watermark, and launchd</td></tr>
+                <tr><td><code>frost plan [--rule &lt;name&gt;]</code></td><td data-i18n="c_plan">Preview exact files eligible for the next automatic sweep</td></tr>
+                <tr><td><code>frost freeze &lt;path&gt;...</code></td><td data-i18n="c_freeze">Atomically freeze files or directories to Google Drive and leave transparent symlinks</td></tr>
+                <tr><td><code>frost thaw &lt;path&gt;... [--pin 7d]</code></td><td data-i18n="c_thaw">Restore frozen symlinks to local disk and pin against re-freezing</td></tr>
+                <tr><td><code>frost sweep --apply [--notify]</code></td><td data-i18n="c_sweep">Run one policy sweep protected by ~/.frost/frost.lock</td></tr>
+                <tr><td><code>frost verify [--remote]</code></td><td data-i18n="c_verify">Verify symlink integrity and mount/remote availability for every ledger entry</td></tr>
+                <tr><td><code>frost service {install|status|uninstall}</code></td><td data-i18n="c_service">Manage KeepAlive mount and 6-hour automatic sweep in launchd</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap foot-row">
+        <div>
+          <strong>frost</strong> · <span data-i18n="foot_tag">Transparent cold-tier storage for macOS</span> ·
+          <a href="https://github.com/tyrchen/frost/blob/main/LICENSE">MIT + NO CLAUDE (MITNC-1.0)</a>
+        </div>
+        <div class="foot-links">
+          <a href="https://github.com/tyrchen/frost">GitHub</a>
+          <a href="https://github.com/tyrchen/frost/blob/main/README.md">README</a>
+          <a href="https://github.com/tyrchen/frost/blob/main/README.zh-CN.md">中文文档</a>
+          <a href="https://tyrchen.github.io/ballast/">Ballast</a>
+          <a href="https://tyrchen.github.io/tensa/">Tensa</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const I18N = {
+        en: {
+          nav_arch: "Architecture",
+          nav_lab: "Interactive Lab",
+          nav_safe: "Safety",
+          nav_cli: "CLI & Config",
+          theme_btn: "Theme",
+          hero_kicker: "Pure Rust · macOS Zero-Kext Tiered Storage · Human & AI Agent CLI",
+          hero_h1_a: "Keep your SSD hot.",
+          hero_h1_b: "Freeze cold files to Google Drive.",
+          hero_lead:
+            "Frost keeps active code, Git repos, and live models on fast local APFS while automatically freezing aged videos, build artifacts, and archives to multi-TB Google Drive — leaving transparent symlinks in place so every app and script stays oblivious.",
+          cta_start: "Get Started",
+          cta_gh: "View on GitHub",
+          cta_lab: "Try the Simulator",
+          copy: "Copy",
+          copied: "Copied",
+          m1: "Native macOS NFS via rclone nfsmount — SIP stays intact",
+          m2: "Hard-capped VFS local cache — never silently fills SSD",
+          m3: "Crash-safe MD5 verified atomic swap with OS flock",
+          m4: "First-class machine output across every subcommand",
+          arch_eye: "Architecture",
+          arch_title: "Rust control plane meets battle-tested rclone data plane.",
+          arch_desc:
+            "Instead of reimplementing Google Drive resumable uploads or kernel filesystems, Frost delegates transport and zero-kext NFS mounting to rclone while owning policy scanning, Git protection, atomic swaps, quota guards, and launchd automation.",
+          lab_eye: "Interactive Lab",
+          lab_title: "See how Frost reclaims SSD space without breaking Git.",
+          lab_desc:
+            "Run a simulated policy sweep, thaw an episode back to local NVMe for editing, or switch to Agent JSON output to see the exact state transitions.",
+          disk_label: "Local APFS Usage (1 TB SSD)",
+          reset: "Reset",
+          safe_eye: "Safety Guarantees",
+          safe_title: "Engineered so interrupting anything never loses a byte.",
+          safe_desc:
+            "Every edge case learned from freezing over a thousand multi-hundred-MB files on macOS is built straight into the core state machine.",
+          b1_t: "Git Safety Barrier",
+          b1_d: "Caches <code>git ls-files -z</code> per repository and refuses to touch <code>.git</code>, tracked files, or ancestor directories holding tracked metadata like <code>publish/*.copy.json</code>.",
+          b2_t: "Atomic Symlink Swap",
+          b2_d: "Uploads directly via <code>rclone copyto</code>, checks remote size + MD5, waits for mount visibility, then replaces the local file in a single POSIX <code>rename</code> syscall.",
+          b3_t: "Single-Instance OS Lock",
+          b3_d: "Advisory <code>flock</code> at <code>~/.frost/frost.lock</code> ensures scheduled <code>launchd</code> sweeps and manual CLI commands never race or corrupt remote objects.",
+          b4_t: "Idempotent Resume",
+          b4_d: "Before uploading, Frost checks remote size and MD5. If a prior run already uploaded the exact file, re-uploading is skipped with zero wasted bandwidth.",
+          b5_t: "650 GiB/Day Quota Guard",
+          b5_d: "Tracks daily UTC upload bytes in <code>ledger.json</code> and pauses cleanly before Google Drive's 750 GiB/day hard cap, resuming automatically the next UTC day.",
+          b6_t: "Thaw + Auto-Pin",
+          b6_d: "<code>frost thaw</code> pulls files straight back at full link speed and pins them for 7 days by default so background sweeps never re-freeze work in progress.",
+          cli_eye: "CLI & Configuration",
+          cli_title: "One binary. Zero friction for humans and agents.",
+          cli_desc:
+            "Configure your rules once in YAML, install the macOS LaunchAgents, and let Frost keep your disk healthy automatically.",
+          tab_quick: "Quick Start",
+          th_cmd: "Command",
+          th_desc: "Purpose",
+          c_status: "Disk pressure, mount health, VFS cache size, daily quota, and frozen totals",
+          c_doctor: "Diagnose config, rclone, OAuth client_id, mounts, disk watermark, and launchd",
+          c_plan: "Preview exact files eligible for the next automatic sweep",
+          c_freeze: "Atomically freeze files or directories to Google Drive and leave transparent symlinks",
+          c_thaw: "Restore frozen symlinks to local disk and pin against re-freezing",
+          c_sweep: "Run one policy sweep protected by ~/.frost/frost.lock",
+          c_verify: "Verify symlink integrity and mount/remote availability for every ledger entry",
+          c_service: "Manage KeepAlive mount and 6-hour automatic sweep in launchd",
+          foot_tag: "Transparent cold-tier storage for macOS",
+        },
+        zh: {
+          nav_arch: "系统架构",
+          nav_lab: "交互演示",
+          nav_safe: "安全机制",
+          nav_cli: "命令与配置",
+          theme_btn: "切换主题",
+          hero_kicker: "纯 Rust · macOS 零内核扩展冷热分层 · 人类与 AI Agent 双友好 CLI",
+          hero_h1_a: "热数据留本地，",
+          hero_h1_b: "大文件无感冻入 Google Drive。",
+          hero_lead:
+            "Frost 将活跃代码、Git 仓库与主力模型留在高速本地 APFS，自动把超龄渲染视频、构建产物与大归档无感冷存到几十 TB 的 Google Drive——原地保留透明软链接，所有播放器、脚本与 CLI 照常按原路径运行。",
+          cta_start: "快速开始",
+          cta_gh: "查看 GitHub",
+          cta_lab: "体验状态机模拟",
+          copy: "复制",
+          copied: "已复制",
+          m1: "基于 rclone nfsmount 原生 NFS 挂载，无需 macFUSE 与降级 SIP",
+          m2: "VFS 本地缓存硬上限 20 GiB，永不偷偷反噬 SSD",
+          m3: "5 步崩溃安全原子状态机 + 远端 MD5 校验 + OS 排他锁",
+          m4: "全部子命令原生支持 --json 结构化输出，专为 Agent 设计",
+          arch_eye: "系统架构",
+          arch_title: "Rust 控制面 + 久经考验的 rclone 数据面。",
+          arch_desc:
+            "不重复造断点续传与内核文件系统轮子：传输与无 kext NFS 挂载委托给 rclone，Frost 专注规则扫描、Git 安全屏障、原子替换、配额护栏与 macOS launchd 自动守护。",
+          lab_eye: "交互演示",
+          lab_title: "直观感受 Frost 如何在不弄脏 Git 的前提下释放 SSD。",
+          lab_desc:
+            "点击执行模拟自动冷存、解冻单集回本地返工，或切换至 Agent --json 视图查看完整状态流转。",
+          disk_label: "本地 APFS 占用（1 TB SSD）",
+          reset: "重置演示",
+          safe_eye: "安全护栏",
+          safe_title: "任意时刻断网、休眠或中止，都不丢一字节。",
+          safe_desc: "从上千个数百 MB 真实视频冷存实战中提炼出的全部边界保护，直接内建于核心状态机。",
+          b1_t: "Git 安全屏障",
+          b1_d: "按仓库缓存 <code>git ls-files -z</code>，严禁触碰 <code>.git</code>、受控文件以及包含受控元数据的父目录（如 <code>publish/*.copy.json</code>）。",
+          b2_t: "单步原子替换",
+          b2_d: "先经 <code>rclone copyto</code> 直连上传并核对远端大小与 MD5，确认挂载可见后再以单次 POSIX <code>rename</code> 原子替换软链接。",
+          b3_t: "系统级排他锁",
+          b3_d: "通过 <code>~/.frost/frost.lock</code> 咨询锁确保 6 小时定时 <code>launchd</code> 与手动 CLI 绝不并发撞车。",
+          b4_t: "同 MD5 幂等续冻",
+          b4_d: "上传前自动查远端摘要，若前次运行已传完一致副本则零重传跳过，不浪费带宽与配额。",
+          b5_t: "每日 650 GiB 配额护栏",
+          b5_d: "在 <code>ledger.json</code> 按 UTC 累计日上传量，远离 Google Drive 750 GiB/天硬限，超限平滑暂停次日续传。",
+          b6_t: "解冻即热锁",
+          b6_d: "<code>frost thaw</code> 满速拉回真实文件并默认热锁 7 天，避免返工剪辑时被后台任务立即重冻。",
+          cli_eye: "命令与配置",
+          cli_title: "单一二进制，人类与 Agent 同样零门槛。",
+          cli_desc: "一份声明式 YAML 规则 + 两条安装命令，开机自动挂载、每 6 小时静默巡检释放空间。",
+          tab_quick: "快速上手",
+          th_cmd: "命令",
+          th_desc: "说明",
+          c_status: "查看磁盘水位、挂载健康、VFS 缓存占用、今日配额与已冻存总量",
+          c_doctor: "体检配置、rclone、自建 OAuth client_id、挂载与 launchd 状态",
+          c_plan: "只读预览下一轮自动 sweep 的精确候选清单",
+          c_freeze: "原子冻结文件或目录到 Google Drive 并保留原路径透明软链接",
+          c_thaw: "原子解冻软链接回本地真实文件并写入防重冻热锁",
+          c_sweep: "按白名单自动规则执行一轮冷存（带 ~/.frost/frost.lock 排他锁）",
+          c_verify: "全量巡检账本中所有软链接及远端对象完整性",
+          c_service: "安装、查看或卸载 macOS launchd 常驻挂载与定时巡检",
+          foot_tag: "macOS 本地热层 + Google Drive 透明冷层工具",
+        },
+      };
+
+      function currentLang() {
+        return document.documentElement.lang === "zh-CN" ? "zh" : "en";
+      }
+
+      function applyLang(lang) {
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        try { localStorage.setItem("frost_pages_lang", lang); } catch {}
+        const dict = I18N[lang];
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.getAttribute("data-i18n");
+          if (dict[key]) el.innerHTML = dict[key];
+        });
+        document.getElementById("langToggle").textContent = lang === "zh" ? "EN" : "中文";
+      }
+
+      document.getElementById("langToggle").addEventListener("click", () => {
+        applyLang(currentLang() === "zh" ? "en" : "zh");
+      });
+
+      document.getElementById("themeToggle").addEventListener("click", () => {
+        const dark = document.documentElement.classList.toggle("dark");
+        try { localStorage.setItem("frost_pages_theme", dark ? "dark" : "light"); } catch {}
+      });
+
+      document.querySelectorAll("[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.getAttribute("data-copy");
+          const text = document.getElementById(id).textContent.trim();
+          navigator.clipboard?.writeText(text);
+          const dict = I18N[currentLang()];
+          btn.textContent = dict.copied;
+          setTimeout(() => { btn.textContent = dict.copy; }, 1400);
+        });
+      });
+
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+          document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById(btn.getAttribute("data-tab")).classList.add("active");
+        });
+      });
+
+      // Interactive Lab
+      const INITIAL_FILES = [
+        { id: "ep1", path: "videos/ep-01/out/film-uhd.mp4", sizeGb: 42, state: "hot", note: "14d old · untracked" },
+        { id: "bld", path: "videos/ep-01/build/en/mix.wav", sizeGb: 64, state: "hot", note: "14d old · untracked" },
+        { id: "git", path: "videos/ep-01/out/publish/meta.copy.json", sizeGb: 0.01, state: "git", note: "git ls-files tracked" },
+        { id: "mdl", path: "models/qwen4-35b-q4/weights.safetensors", sizeGb: 33, state: "pinned", note: "pinned 30d · local mmap" },
+      ];
+
+      let files = JSON.parse(JSON.stringify(INITIAL_FILES));
+
+      function renderLab(cmdTitle, termText, activeStep) {
+        const baseUsed = 739;
+        const localHot = files
+          .filter((f) => f.state !== "frozen")
+          .reduce((acc, f) => acc + f.sizeGb, 0);
+        const totalUsed = Math.round(baseUsed + localHot);
+        const freeGb = 926 - totalUsed;
+        document.getElementById("diskSummary").textContent =
+          `${totalUsed} GiB / 926 GiB (${freeGb} GiB free)`;
+        const hotPct = Math.max(2, Math.min(26, (localHot / 926) * 100));
+        document.getElementById("diskHotBar").style.width = `${hotPct}%`;
+
+        const list = document.getElementById("fileList");
+        list.innerHTML = "";
+        files.forEach((f) => {
+          const row = document.createElement("div");
+          row.className = "file-row";
+          const badgeClass =
+            f.state === "frozen" ? "badge-frozen"
+            : f.state === "git" ? "badge-git"
+            : f.state === "pinned" ? "badge-pin"
+            : "badge-hot";
+          const badgeLabel =
+            f.state === "frozen" ? "symlink -> ~/GDrive"
+            : f.state === "git" ? "Git Protected"
+            : f.state === "pinned" ? "Pinned (Hot)"
+            : `Local APFS · ${f.sizeGb} GiB`;
+          row.innerHTML = `
+            <div class="file-meta">
+              <div class="file-path">${f.path}</div>
+              <div class="file-sub">${f.note}</div>
+            </div>
+            <span class="badge ${badgeClass}">${badgeLabel}</span>
+          `;
+          list.appendChild(row);
+        });
+
+        document.querySelectorAll("#stateSteps .step-pill").forEach((el, idx) => {
+          el.classList.toggle("active", activeStep >= 0 && idx <= activeStep);
+        });
+        document.getElementById("termTitle").textContent = cmdTitle;
+        document.getElementById("termOut").textContent = termText;
+      }
+
+      function showInitial() {
+        files = JSON.parse(JSON.stringify(INITIAL_FILES));
+        renderLab(
+          "frost plan",
+          [
+            "Candidates: 2 file(s), total 106.00 GiB",
+            "  rule video-exports       42.00 GiB",
+            "  rule video-builds        64.00 GiB",
+            "Skipped: git=1, pinned=1, symlink=0",
+            "   64.00 GiB  [video-builds]   videos/ep-01/build/en/mix.wav",
+            "   42.00 GiB  [video-exports]  videos/ep-01/out/film-uhd.mp4",
+          ].join("\n"),
+          -1
+        );
+      }
+
+      document.getElementById("btnSweep").addEventListener("click", () => {
+        files.forEach((f) => {
+          if (f.state === "hot") f.state = "frozen";
+        });
+        renderLab(
+          "frost sweep --apply",
+          [
+            "Acquired lock ~/.frost/frost.lock",
+            "[1/5] Preflight: skipped publish/meta.copy.json (GitGuard), skipped weights.safetensors (Pinned)",
+            "[2/5] rclone copyto -> gdrive:MacColdStore/... (128M chunks)",
+            "[3/5] Remote MD5 verified: 100% match",
+            "[4/5] rclone rc vfs/refresh + NFS parent refresh -> visible in ~/GDrive",
+            "[5/5] Atomic rename(tmp_symlink, source) complete",
+            "Sweep [APPLIED]: 2/2 candidates processed, reclaimed 106.00 GiB, 0 failed",
+            "git status --short -> (clean)",
+          ].join("\n"),
+          4
+        );
+      });
+
+      document.getElementById("btnThaw").addEventListener("click", () => {
+        let thawed = 0;
+        files.forEach((f) => {
+          if (f.id === "ep1" && f.state === "frozen") {
+            f.state = "pinned";
+            f.note = "thawed · auto-pinned 7d";
+            thawed = 1;
+          }
+        });
+        renderLab(
+          "frost thaw videos/ep-01/out --pin 7d",
+          thawed
+            ? [
+                "rclone copyto gdrive:MacColdStore/.../film-uhd.mp4 -> .frost-thaw.tmp",
+                "Verified MD5 match -> atomic rename over symlink",
+                "Thawed 1 file(s) (42.00 GiB)",
+                "Auto-pinned videos/ep-01/out/film-uhd.mp4 for 7d (safe to re-edit)",
+              ].join("\n")
+            : "Nothing frozen under videos/ep-01/out — run `frost sweep --apply` first.",
+          thawed ? 4 : -1
+        );
+      });
+
+      document.getElementById("btnJson").addEventListener("click", () => {
+        const frozenCount = files.filter((f) => f.state === "frozen").length;
+        const frozenGb = files.filter((f) => f.state === "frozen").reduce((a, f) => a + f.sizeGb, 0);
+        const freeGb = 926 - Math.round(739 + files.filter((f) => f.state !== "frozen").reduce((a, f) => a + f.sizeGb, 0));
+        renderLab(
+          "frost status --json",
+          JSON.stringify(
+            {
+              disk_pressure: freeGb >= 100 ? "ok" : freeGb >= 50 ? "warn" : "urgent",
+              available_gib: freeGb,
+              mount_gdrive: { mounted: true, rc_healthy: true, vfs_cache_cap: "20GiB" },
+              frozen_entries: frozenCount,
+              frozen_total_gib: frozenGb,
+              active_pins: files.filter((f) => f.state === "pinned").length,
+              daily_upload_cap: "650GiB",
+            },
+            null,
+            2
+          ),
+          -1
+        );
+      });
+
+      document.getElementById("btnReset").addEventListener("click", showInitial);
+
+      applyLang(currentLang());
+      showInitial();
+    </script>
+  </body>
+</html>
